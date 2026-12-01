@@ -78,18 +78,173 @@ const blobToDataUrl = (blob) => new Promise((resolve, reject) => {
 
 const formatDuration = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
-// Plays a decrypted voice note. Uses a Blob URL rather than the data: URL
-// directly, which some mobile browsers won't seek or play reliably.
-const VoiceMessage = ({ dataUrl }) => {
+const WAVE_BARS = 36;
+const LIVE_BARS = 32;
+
+const PlayIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.14v13.72a1 1 0 0 0 1.5.86l11-6.86a1 1 0 0 0 0-1.72l-11-6.86A1 1 0 0 0 8 5.14z" /></svg>
+);
+const PauseIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1" /><rect x="14" y="5" width="4" height="14" rx="1" /></svg>
+);
+
+// Stable pseudo-waveform for when the browser can't decode the audio itself
+const fallbackPeaks = (seed) => {
+  let h = 0;
+  for (let i = 0; i < seed.length; i += 997) h = (h * 31 + seed.charCodeAt(i)) >>> 0;
+  return Array.from({ length: WAVE_BARS }, () => {
+    h = (h * 1103515245 + 12345) >>> 0;
+    return 0.25 + (h / 2 ** 32) * 0.75;
+  });
+};
+
+// Decode the clip to get its real waveform and duration. MediaRecorder WebM
+// files carry no duration header, so <audio> alone would report Infinity.
+const analyseAudio = async (blob) => {
+  const Offline = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  const ctx = new Offline(1, 1, 44100);
+  const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
+  const data = buf.getChannelData(0);
+  const block = Math.max(1, Math.floor(data.length / WAVE_BARS));
+  const stride = Math.max(1, Math.floor(block / 200)); // sample, don't scan every point
+  const peaks = [];
+  for (let b = 0; b < WAVE_BARS; b++) {
+    let max = 0;
+    for (let i = b * block; i < (b + 1) * block && i < data.length; i += stride) {
+      const v = Math.abs(data[i]);
+      if (v > max) max = v;
+    }
+    peaks.push(max);
+  }
+  const top = Math.max(...peaks) || 1;
+  return { peaks: peaks.map(p => Math.max(0.12, p / top)), duration: buf.duration };
+};
+
+// Plays a decrypted voice note with a WhatsApp-style waveform player.
+const VoiceMessage = ({ dataUrl, own }) => {
+  const audioRef = useRef(null);
   const [src, setSrc] = useState(null);
+  const [peaks, setPeaks] = useState(null);
+  const [duration, setDuration] = useState(0);
+  const [current, setCurrent] = useState(0);
+  const [playing, setPlaying] = useState(false);
+
   useEffect(() => {
     let url;
-    fetch(dataUrl).then(r => r.blob()).then(b => { url = URL.createObjectURL(b); setSrc(url); });
-    return () => url && URL.revokeObjectURL(url);
+    let cancelled = false;
+    (async () => {
+      const blob = await (await fetch(dataUrl)).blob();
+      if (cancelled) return;
+      url = URL.createObjectURL(blob);
+      setSrc(url);
+      try {
+        const info = await analyseAudio(blob);
+        if (!cancelled) { setPeaks(info.peaks); setDuration(info.duration); }
+      } catch {
+        if (!cancelled) setPeaks(fallbackPeaks(dataUrl));
+      }
+    })();
+    return () => { cancelled = true; if (url) URL.revokeObjectURL(url); };
   }, [dataUrl]);
+
+  // Smooth progress while playing
+  useEffect(() => {
+    if (!playing) return;
+    let raf;
+    const tick = () => {
+      if (audioRef.current) setCurrent(audioRef.current.currentTime);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [playing]);
+
+  // Only one voice note plays at a time
+  useEffect(() => {
+    const onOtherPlay = (e) => { if (e.detail !== audioRef.current) audioRef.current?.pause(); };
+    window.addEventListener('voice-note-play', onOtherPlay);
+    return () => window.removeEventListener('voice-note-play', onOtherPlay);
+  }, []);
+
+  const toggle = () => {
+    const a = audioRef.current;
+    if (!a) return;
+    if (a.paused) {
+      window.dispatchEvent(new CustomEvent('voice-note-play', { detail: a }));
+      a.play().catch(() => setPlaying(false));
+    } else {
+      a.pause();
+    }
+  };
+
+  const seekTo = (ratio) => {
+    const a = audioRef.current;
+    const total = duration || (Number.isFinite(a?.duration) ? a.duration : 0);
+    if (!a || !total) return;
+    a.currentTime = Math.min(total, Math.max(0, ratio * total));
+    setCurrent(a.currentTime);
+  };
+
+  const onWaveClick = (e) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    seekTo((e.clientX - rect.left) / rect.width);
+  };
+
+  const onWaveKey = (e) => {
+    const total = duration || 0;
+    if (!total) return;
+    if (e.key === 'ArrowRight') seekTo((current + 5) / total);
+    if (e.key === 'ArrowLeft') seekTo((current - 5) / total);
+  };
+
+  const progress = duration ? Math.min(1, current / duration) : 0;
+  const bars = peaks || Array(WAVE_BARS).fill(0.15);
+
   return (
-    <div className="message-content voice-message">
-      {src ? <audio controls preload="metadata" src={src} /> : 'Loading voice message…'}
+    <div className={`voice-message ${own ? 'voice-own' : ''}`}>
+      <button
+        className="voice-play"
+        onClick={toggle}
+        disabled={!src}
+        aria-label={playing ? 'Pause voice message' : 'Play voice message'}
+      >
+        {playing ? <PauseIcon /> : <PlayIcon />}
+      </button>
+      <div className="voice-body">
+        <div
+          className={`voice-wave ${peaks ? '' : 'voice-wave-loading'}`}
+          onClick={onWaveClick}
+          onKeyDown={onWaveKey}
+          role="slider"
+          tabIndex={0}
+          aria-label="Seek"
+          aria-valuemin={0}
+          aria-valuemax={Math.round(duration)}
+          aria-valuenow={Math.round(current)}
+        >
+          {bars.map((h, i) => (
+            <span
+              key={i}
+              className={(i + 0.5) / WAVE_BARS <= progress ? 'played' : ''}
+              style={{ height: `${Math.round(h * 100)}%` }}
+            />
+          ))}
+        </div>
+        <div className="voice-time">
+          {formatDuration(playing || current > 0 ? current : duration)}
+        </div>
+      </div>
+      <audio
+        ref={audioRef}
+        src={src || undefined}
+        preload="metadata"
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onEnded={() => { setPlaying(false); setCurrent(0); }}
+        onLoadedMetadata={(e) => {
+          if (!duration && Number.isFinite(e.currentTarget.duration)) setDuration(e.currentTarget.duration);
+        }}
+      />
     </div>
   );
 };
@@ -108,6 +263,7 @@ const ChatScreen = ({ user, onLogout }) => {
   const [viewImage, setViewImage] = useState(null);
   const [recording, setRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
+  const [recordLevels, setRecordLevels] = useState([]);
   const recorderRef = useRef(null);   // { recorder, stream, timer, cancelled }
   // The socket handler reads the current selection through a ref so the
   // connection doesn't have to be torn down every time a contact is picked.
@@ -266,9 +422,38 @@ const ChatScreen = ({ user, onLogout }) => {
     const state = { recorder, stream, cancelled: false, timer: null };
     recorderRef.current = state;
 
+    // Live input level meter (purely visual; recording works without it)
+    setRecordLevels([]);
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      const ctx = new Ctx();
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      ctx.createMediaStreamSource(stream).connect(analyser);
+      const samples = new Uint8Array(analyser.fftSize);
+      let raf;
+      let last = 0;
+      const tick = (t) => {
+        if (t - last > 80) {
+          last = t;
+          analyser.getByteTimeDomainData(samples);
+          let sum = 0;
+          for (const v of samples) { const x = (v - 128) / 128; sum += x * x; }
+          const level = Math.min(1, Math.sqrt(sum / samples.length) * 5);
+          setRecordLevels(prev => [...prev.slice(-(LIVE_BARS - 1)), level]);
+        }
+        raf = requestAnimationFrame(tick);
+      };
+      raf = requestAnimationFrame(tick);
+      state.stopMeter = () => { cancelAnimationFrame(raf); ctx.close(); };
+    } catch {
+      state.stopMeter = () => {};
+    }
+
     recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
     recorder.onstop = async () => {
       clearInterval(state.timer);
+      state.stopMeter();
       stream.getTracks().forEach(t => t.stop());
       recorderRef.current = null;
       setRecording(false);
@@ -388,7 +573,7 @@ const ChatScreen = ({ user, onLogout }) => {
                   >
                     {msg.type === 'audio' ? (
                       isAudioDataUrl(msg.content) ? (
-                        <VoiceMessage dataUrl={msg.content} />
+                        <VoiceMessage dataUrl={msg.content} own={msg.own || msg.sender === user.id} />
                       ) : (
                         <div className="message-content">(voice message could not be decrypted)</div>
                       )
@@ -443,30 +628,57 @@ const ChatScreen = ({ user, onLogout }) => {
                 style={{ display: 'none' }}
                 onChange={handleImagePicked}
               />
-              <button
-                className="attach-button"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={sendingImage}
-                aria-label="Send an image"
-                title="Send an image"
-              >
-                {sendingImage ? '…' : (
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <rect x="3" y="3" width="18" height="18" rx="2" />
-                    <circle cx="8.5" cy="8.5" r="1.5" />
-                    <path d="M21 15l-5-5L5 21" />
-                  </svg>
-                )}
-              </button>
+              {!recording && (
+                <button
+                  className="attach-button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={sendingImage}
+                  aria-label="Send an image"
+                  title="Send an image"
+                >
+                  {sendingImage ? '…' : (
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <rect x="3" y="3" width="18" height="18" rx="2" />
+                      <circle cx="8.5" cy="8.5" r="1.5" />
+                      <path d="M21 15l-5-5L5 21" />
+                    </svg>
+                  )}
+                </button>
+              )}
               {recording ? (
-                <>
-                  <div className="recording-indicator">
-                    <span className="recording-dot" />
-                    Recording {formatDuration(recordSeconds)} / {formatDuration(MAX_VOICE_SECONDS)}
+                <div className="recording-bar">
+                  <button
+                    className="recording-cancel"
+                    onClick={() => stopRecording(true)}
+                    aria-label="Discard recording"
+                    title="Discard"
+                  >
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M3 6h18" />
+                      <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                    </svg>
+                  </button>
+                  <span className="recording-dot" />
+                  <span className="recording-time">{formatDuration(recordSeconds)}</span>
+                  <div className="recording-levels" aria-hidden="true">
+                    {Array.from({ length: LIVE_BARS }, (_, i) => {
+                      const level = recordLevels[recordLevels.length - LIVE_BARS + i];
+                      return <span key={i} style={{ height: `${Math.round(Math.max(0.1, level ?? 0) * 100)}%` }} />;
+                    })}
                   </div>
-                  <button className="cancel-recording" onClick={() => stopRecording(true)}>Cancel</button>
-                  <button onClick={() => stopRecording(false)}>Send</button>
-                </>
+                  <span className="recording-limit">{formatDuration(MAX_VOICE_SECONDS - recordSeconds)} left</span>
+                  <button
+                    className="recording-send"
+                    onClick={() => stopRecording(false)}
+                    aria-label="Send voice message"
+                    title="Send"
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <path d="M3.4 20.4l17.45-7.48a1 1 0 0 0 0-1.84L3.4 3.6a1 1 0 0 0-1.39 1.16L4 11l9 1-9 1-1.99 6.24a1 1 0 0 0 1.39 1.16z" />
+                    </svg>
+                  </button>
+                </div>
               ) : (
                 <>
                   <input
