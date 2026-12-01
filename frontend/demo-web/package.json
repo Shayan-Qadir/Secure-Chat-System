@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "Web demo for secure chat system",
   "scripts": {
-    "start": "parcel index.html",
+    "start": "parcel index.html --host 0.0.0.0",
     "build": "parcel build index.html"
   },
   "dependencies": {

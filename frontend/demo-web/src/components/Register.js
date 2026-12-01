@@ -1,3 +1,4 @@
+import { API_BASE } from '../config';
 import React, { useState } from 'react';
 import axios from 'axios';
 import CryptoJS from 'crypto-js';
@@ -25,7 +26,7 @@ const Register = ({ onRegister, onLoginClick }) => {
       // Generate a dummy public key for demo purposes
       const publicKey = CryptoJS.lib.WordArray.random(32).toString(CryptoJS.enc.Base64);
       
-      const response = await axios.post('http://localhost:5000/api/auth/register', {
+      const response = await axios.post(API_BASE + '/api/auth/register', {
         username,
         email,
         password,
@@ -38,7 +39,7 @@ const Register = ({ onRegister, onLoginClick }) => {
       
       if (!err.response) {
         // No response from server - likely a connection issue
-        setError('Could not connect to server. Please make sure the backend server is running at http://localhost:5000');
+        setError('Could not connect to server. Please make sure the backend server is running at ' + API_BASE);
       } else if (err.response.status === 404) {
         // API endpoint not found
         setError('API endpoint not found. Check that the backend API routes are properly configured.');

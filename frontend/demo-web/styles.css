@@ -157,6 +157,8 @@ body {
     flex: 1;
     padding: 20px;
     overflow-y: auto;
+    display: flex;
+    flex-direction: column;
 }
 
 .message {
@@ -175,6 +177,7 @@ body {
 }
 
 .message-content {
+    overflow-wrap: anywhere;
     padding: 10px 15px;
     border-radius: 18px;
     background-color: #e9f3ff;
@@ -225,4 +228,85 @@ body {
     padding: 10px 20px;
     border-radius: 24px;
     cursor: pointer;
+}
+
+.chat-main {
+    min-width: 0;
+}
+
+.back-button {
+    display: none;
+    background: none;
+    border: none;
+    font-size: 22px;
+    line-height: 1;
+    padding: 4px 12px 4px 0;
+    cursor: pointer;
+    color: #4A90E2;
+}
+
+/* ---------- Phones ---------- */
+@media (max-width: 700px) {
+    .container {
+        padding: 0;
+    }
+
+    .auth-container {
+        margin: 16px;
+        max-width: none;
+    }
+
+    .chat-container {
+        height: 100vh;
+        height: 100dvh;
+        margin: 0;
+        border-radius: 0;
+        box-shadow: none;
+    }
+
+    /* One pane at a time: contact list, or the open conversation */
+    .sidebar {
+        width: 100%;
+        border-right: none;
+    }
+
+    .chat-main {
+        display: none;
+    }
+
+    .chat-container.has-selection .sidebar {
+        display: none;
+    }
+
+    .chat-container.has-selection .chat-main {
+        display: flex;
+    }
+
+    .back-button {
+        display: block;
+    }
+
+    .sidebar-header,
+    .chat-header {
+        padding: 14px 16px;
+    }
+
+    .messages-container {
+        padding: 12px;
+    }
+
+    .message {
+        max-width: 85%;
+    }
+
+    .chat-input {
+        padding: 10px;
+        padding-bottom: max(10px, env(safe-area-inset-bottom));
+    }
+
+    /* 16px stops iOS Safari from zooming in when the input is focused */
+    .chat-input input,
+    .form-control {
+        font-size: 16px;
+    }
 }

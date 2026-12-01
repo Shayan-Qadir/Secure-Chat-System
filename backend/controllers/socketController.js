@@ -202,7 +202,9 @@ module.exports = (io, socket) => {
 
   // Handle disconnect
   socket.on('disconnect', () => {
-    if (socket.userId) {
+    // Only drop the mapping if it still points at this socket; a reconnect
+    // (new tab, page refresh) may already have registered a newer one.
+    if (socket.userId && onlineUsers.get(socket.userId.toString()) === socket.id) {
       onlineUsers.delete(socket.userId.toString());
       
       // Notify others that user is offline

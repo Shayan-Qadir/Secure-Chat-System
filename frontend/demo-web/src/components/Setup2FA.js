@@ -1,3 +1,4 @@
+import { API_BASE } from '../config';
 import React, { useState } from 'react';
 import axios from 'axios';
 
@@ -12,7 +13,7 @@ const Setup2FA = ({ data, onVerify }) => {
     setLoading(true);
     
     try {
-      await axios.post('http://localhost:5000/api/auth/verify-2fa', { token });
+      await axios.post(API_BASE + '/api/auth/verify-2fa', { token });
       onVerify();
     } catch (err) {
       console.error('2FA verification error:', err);

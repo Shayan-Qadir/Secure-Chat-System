@@ -41,6 +41,12 @@ exports.register = async (req, res, next) => {
     // Generate JWT token
     sendTokenResponse(user, 201, res);
   } catch (err) {
+    if (err.name === 'ValidationError') {
+      return res.status(400).json({
+        success: false,
+        message: Object.values(err.errors).map(e => e.message).join(', ')
+      });
+    }
     console.error(err);
     res.status(500).json({
       success: false,

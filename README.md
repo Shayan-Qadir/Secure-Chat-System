@@ -22,21 +22,23 @@ A secure cross-platform messaging application that uses Diffie-Hellman key excha
 ## Prerequisites
 
 - Node.js (v14.x or later)
-<!-- - MongoDB (v4.x or later)--> or SQLite (for simpler setup) -->
-<!-- - React Native development environment
-  - Android Studio/SDK or Xcode (for iOS)
-  - JDK 11 -->
+  <!-- - MongoDB (v4.x or later)--> or SQLite (for simpler setup) -->
+  <!-- - React Native development environment
+    - Android Studio/SDK or Xcode (for iOS)
+    - JDK 11 -->
 
 ## Setup & Installation
 
 ### Backend Setup
 
 1. Navigate to the backend directory:
+
    ```
    cd backend
    ```
 
 2. Install dependencies:
+
    ```
    npm install
    ```
@@ -55,28 +57,30 @@ A secure cross-platform messaging application that uses Diffie-Hellman key excha
 4. Database options:
 
    #### Option A: SQLite (Recommended for demonstrations)
+
    ```
    # No additional setup required! SQLite file will be created automatically.
    # Make sure you have the following in package.json:
    # "dependencies": { "sqlite3": "^5.0.2", "sequelize": "^6.6.5" }
    ```
-<!-- 
-   #### Option B: MongoDB
-   ```
-   # Using mongod directly
-   mongod --dbpath /path/to/data/directory
 
-   # Or using a service
-   sudo systemctl start mongodb
-   ```
-   
-   #### Option C: JSON File Storage (Simplest option)
-   ```
-   # Edit .env to set:
-   # DB_TYPE=json
-   # This will store data in JSON files in the /backend/data directory
-   # No database setup needed!
-   ``` -->
+   <!--
+      #### Option B: MongoDB
+      ```
+      # Using mongod directly
+      mongod --dbpath /path/to/data/directory
+
+      # Or using a service
+      sudo systemctl start mongodb
+      ```
+
+      #### Option C: JSON File Storage (Simplest option)
+      ```
+      # Edit .env to set:
+      # DB_TYPE=json
+      # This will store data in JSON files in the /backend/data directory
+      # No database setup needed!
+      ``` -->
 
 5. Start the backend server:
    ```
@@ -167,3 +171,9 @@ For quick classroom demonstrations without setting up the full React Native envi
 - For production deployment, enable HTTPS on the backend server
 - Generate proper SSL/TLS certificates and store them in the `/backend/ssl` directory
 - Update `NODE_ENV` to "production" in the backend `.env` file
+
+# To start it again later (e.g. after a reboot):
+
+- Open Docker Desktop, then run docker start secure-chat-mongo.
+- In backend, run npm start.
+- In frontend/demo-web, run npm start.

@@ -1,3 +1,4 @@
+import { API_BASE } from './config';
 import React, { useState, useEffect } from 'react';
 import Login from './components/Login';
 import Register from './components/Register';
@@ -16,7 +17,7 @@ const App = () => {
   useEffect(() => {
     const checkServerStatus = async () => {
       try {
-        await axios.get('http://localhost:5000/api');
+        await axios.get(API_BASE + '/api');
         setServerStatus('connected');
       } catch (error) {
         console.warn('Could not connect to server:', error);
@@ -50,12 +51,12 @@ const App = () => {
   
   const fetchUserData = async (authToken) => {
     try {
-      const res = await axios.get('http://localhost:5000/api/auth/me', {
+      const res = await axios.get(API_BASE + '/api/auth/me', {
         headers: {
           Authorization: `Bearer ${authToken}`
         }
       });
-      setUser(res.data.data);
+      setUser({ ...res.data.data, id: res.data.data._id });
       setScreen('chat');
       setServerStatus('connected');
     } catch (error) {
@@ -118,7 +119,7 @@ const App = () => {
           textAlign: 'center'
         }}>
           <h2>Server Connection Error</h2>
-          <p>Could not connect to the backend server at http://localhost:5000</p>
+          <p>Could not connect to the backend server at {API_BASE}</p>
           <p>Please make sure the backend server is running and try again.</p>
           <button 
             className="btn" 

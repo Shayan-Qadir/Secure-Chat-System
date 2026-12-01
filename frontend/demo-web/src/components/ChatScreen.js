@@ -1,6 +1,18 @@
+import { API_BASE } from '../config';
 import React, { useState, useEffect, useRef } from 'react';
 import io from 'socket.io-client';
 import CryptoJS from 'crypto-js';
+import axios from 'axios';
+
+const DEMO_KEY = 'demo-key';
+
+const decrypt = (ciphertext) => {
+  try {
+    return CryptoJS.AES.decrypt(ciphertext, DEMO_KEY).toString(CryptoJS.enc.Utf8) || '(unable to decrypt)';
+  } catch {
+    return '(unable to decrypt)';
+  }
+};
 
 const ChatScreen = ({ user, onLogout }) => {
   const [socket, setSocket] = useState(null);
@@ -10,10 +22,14 @@ const ChatScreen = ({ user, onLogout }) => {
   const [selectedUser, setSelectedUser] = useState(null);
   const [connected, setConnected] = useState(false);
   const messagesEndRef = useRef(null);
-  
+  // The socket handler reads the current selection through a ref so the
+  // connection doesn't have to be torn down every time a contact is picked.
+  const selectedUserRef = useRef(null);
+  useEffect(() => { selectedUserRef.current = selectedUser; }, [selectedUser]);
+
   // Initialize socket connection
   useEffect(() => {
-    const newSocket = io('http://localhost:5000');
+    const newSocket = io(API_BASE);
     setSocket(newSocket);
     
     const token = localStorage.getItem('token');
@@ -59,26 +75,23 @@ const ChatScreen = ({ user, onLogout }) => {
       });
     });
     
-    // Simulated message handling
     newSocket.on('newMessage', (messageData) => {
-      // For demo purposes, we're not actually implementing the real encryption
-      if (messageData.senderId === selectedUser?.id) {
-        const decryptedMessage = {
+      // Messages from other contacts are loaded from history when opened.
+      if (String(messageData.senderId) === String(selectedUserRef.current?.id)) {
+        setMessages(prev => [...prev, {
           id: messageData.id,
           sender: messageData.senderId,
-          content: "(Decrypted) " + messageData.encryptedMessage.substring(0, 10) + "...",
-          timestamp: new Date().toISOString(),
+          content: decrypt(messageData.encryptedMessage),
+          timestamp: messageData.timestamp || new Date().toISOString(),
           own: false
-        };
-        
-        setMessages(prev => [...prev, decryptedMessage]);
+        }]);
       }
     });
-    
+
     return () => {
       newSocket.disconnect();
     };
-  }, [user.id, selectedUser]);
+  }, [user.id]);
   
   // Scroll to bottom when messages change
   useEffect(() => {
@@ -112,13 +125,29 @@ const ChatScreen = ({ user, onLogout }) => {
     setMessage('');
   };
   
-  const selectUser = (selectedUser) => {
-    setSelectedUser(selectedUser);
-    setMessages([]); // Clear messages when switching users
+  const selectUser = async (contact) => {
+    selectedUserRef.current = contact;
+    setSelectedUser(contact);
+    setMessages([]);
+    try {
+      const res = await axios.get(`${API_BASE}/api/chats/${contact.id}`, {
+        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+      });
+      if (selectedUserRef.current?.id !== contact.id) return; // switched away meanwhile
+      setMessages(res.data.messages.map(m => ({
+        id: m._id,
+        sender: m.sender,
+        content: decrypt(m.content),
+        timestamp: m.createdAt,
+        own: String(m.sender) === String(user.id)
+      })));
+    } catch (err) {
+      console.error('Failed to load chat history:', err);
+    }
   };
   
   return (
-    <div className="chat-container">
+    <div className={`chat-container ${selectedUser ? 'has-selection' : ''}`}>
       <div className="sidebar">
         <div className="sidebar-header">
           <h2>Contacts</h2>
@@ -151,6 +180,13 @@ const ChatScreen = ({ user, onLogout }) => {
         {selectedUser ? (
           <>
             <div className="chat-header">
+              <button
+                className="back-button"
+                onClick={() => { selectedUserRef.current = null; setSelectedUser(null); }}
+                aria-label="Back to contacts"
+              >
+                ←
+              </button>
               <div className={`status-indicator ${selectedUser.online ? 'online' : 'offline'}`}></div>
               <h3>{selectedUser.username}</h3>
             </div>
