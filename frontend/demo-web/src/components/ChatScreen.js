@@ -1,0 +1,214 @@
+import React, { useState, useEffect, useRef } from 'react';
+import io from 'socket.io-client';
+import CryptoJS from 'crypto-js';
+
+const ChatScreen = ({ user, onLogout }) => {
+  const [socket, setSocket] = useState(null);
+  const [message, setMessage] = useState('');
+  const [messages, setMessages] = useState([]);
+  const [onlineUsers, setOnlineUsers] = useState([]);
+  const [selectedUser, setSelectedUser] = useState(null);
+  const [connected, setConnected] = useState(false);
+  const messagesEndRef = useRef(null);
+  
+  // Initialize socket connection
+  useEffect(() => {
+    const newSocket = io('http://localhost:5000');
+    setSocket(newSocket);
+    
+    const token = localStorage.getItem('token');
+    
+    newSocket.on('connect', () => {
+      console.log('Socket connected');
+      setConnected(true);
+      newSocket.emit('authenticate', token);
+    });
+    
+    newSocket.on('disconnect', () => {
+      console.log('Socket disconnected');
+      setConnected(false);
+    });
+    
+    newSocket.on('onlineUsers', (users) => {
+      const filteredUsers = users.filter(u => u.id !== user.id);
+      setOnlineUsers(filteredUsers);
+    });
+    
+    newSocket.on('userOnline', (userData) => {
+      if (userData.userId !== user.id) {
+        setOnlineUsers(prev => {
+          const existing = prev.findIndex(u => u.id === userData.userId);
+          if (existing !== -1) {
+            const updated = [...prev];
+            updated[existing] = { ...updated[existing], online: true };
+            return updated;
+          }
+          return [...prev, { id: userData.userId, username: userData.username, online: true }];
+        });
+      }
+    });
+    
+    newSocket.on('userOffline', (userData) => {
+      setOnlineUsers(prev => {
+        return prev.map(u => {
+          if (u.id === userData.userId) {
+            return { ...u, online: false };
+          }
+          return u;
+        });
+      });
+    });
+    
+    // Simulated message handling
+    newSocket.on('newMessage', (messageData) => {
+      // For demo purposes, we're not actually implementing the real encryption
+      if (messageData.senderId === selectedUser?.id) {
+        const decryptedMessage = {
+          id: messageData.id,
+          sender: messageData.senderId,
+          content: "(Decrypted) " + messageData.encryptedMessage.substring(0, 10) + "...",
+          timestamp: new Date().toISOString(),
+          own: false
+        };
+        
+        setMessages(prev => [...prev, decryptedMessage]);
+      }
+    });
+    
+    return () => {
+      newSocket.disconnect();
+    };
+  }, [user.id, selectedUser]);
+  
+  // Scroll to bottom when messages change
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages]);
+  
+  const handleSendMessage = () => {
+    if (!message.trim() || !selectedUser || !socket) return;
+    
+    // For demo purposes, we create a simple object that simulates the encrypted message
+    const simulatedEncryptedMessage = CryptoJS.AES.encrypt(message, 'demo-key').toString();
+    
+    // For demo - in a real app this would include proper encryption, signing, etc.
+    socket.emit('sendMessage', {
+      receiverId: selectedUser.id,
+      encryptedMessage: simulatedEncryptedMessage,
+      iv: CryptoJS.lib.WordArray.random(16).toString(CryptoJS.enc.Hex),
+      signature: 'simulated-signature',
+      expiryTime: null
+    });
+    
+    // Add message to local state
+    setMessages(prev => [...prev, {
+      id: Date.now().toString(),
+      sender: user.id,
+      content: message,
+      timestamp: new Date().toISOString(),
+      own: true
+    }]);
+    
+    setMessage('');
+  };
+  
+  const selectUser = (selectedUser) => {
+    setSelectedUser(selectedUser);
+    setMessages([]); // Clear messages when switching users
+  };
+  
+  return (
+    <div className="chat-container">
+      <div className="sidebar">
+        <div className="sidebar-header">
+          <h2>Contacts</h2>
+          <button onClick={onLogout} style={{ background: 'none', border: 'none', color: 'white', cursor: 'pointer' }}>
+            Logout
+          </button>
+        </div>
+        
+        <ul className="user-list">
+          {onlineUsers.map(u => (
+            <li 
+              key={u.id} 
+              className={`user-item ${selectedUser?.id === u.id ? 'active' : ''}`}
+              onClick={() => selectUser(u)}
+            >
+              <div className={`status-indicator ${u.online ? 'online' : 'offline'}`}></div>
+              <span>{u.username}</span>
+            </li>
+          ))}
+          
+          {onlineUsers.length === 0 && (
+            <li className="user-item" style={{ color: '#999', justifyContent: 'center' }}>
+              No users online
+            </li>
+          )}
+        </ul>
+      </div>
+      
+      <div className="chat-main">
+        {selectedUser ? (
+          <>
+            <div className="chat-header">
+              <div className={`status-indicator ${selectedUser.online ? 'online' : 'offline'}`}></div>
+              <h3>{selectedUser.username}</h3>
+            </div>
+            
+            <div className="messages-container">
+              {messages.length === 0 ? (
+                <div style={{ textAlign: 'center', color: '#999', marginTop: '50px' }}>
+                  <p>No messages yet</p>
+                  <p style={{ fontSize: '14px', marginTop: '10px' }}>
+                    All messages are end-to-end encrypted
+                  </p>
+                </div>
+              ) : (
+                messages.map(msg => (
+                  <div 
+                    key={msg.id} 
+                    className={`message ${msg.own || msg.sender === user.id ? 'message-own' : 'message-other'}`}
+                  >
+                    <div className="message-content">
+                      {msg.content}
+                    </div>
+                    <div className="message-meta">
+                      <span>
+                        {new Date(msg.timestamp).toLocaleTimeString([], { 
+                          hour: '2-digit', 
+                          minute:'2-digit' 
+                        })}
+                      </span>
+                      {msg.own && (
+                        <span style={{ marginLeft: '5px', fontSize: '14px' }}>✓</span>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+              <div ref={messagesEndRef} />
+            </div>
+            
+            <div className="chat-input">
+              <input
+                type="text"
+                placeholder="Type a secure message..."
+                value={message}
+                onChange={(e) => setMessage(e.target.value)}
+                onKeyPress={(e) => e.key === 'Enter' && handleSendMessage()}
+              />
+              <button onClick={handleSendMessage}>Send</button>
+            </div>
+          </>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', height: '100%' }}>
+            <h3>Welcome to Secure Chat</h3>
+            <p style={{ marginTop: '10px', color: '#666' }}>Select a contact to start chatting</p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export default ChatScreen;
