@@ -1,3 +1,5 @@
-// Backend lives on the same machine that served this page, port 5000.
-// Works for localhost on the PC and for the PC's LAN IP from a phone.
-export const API_BASE = `http://${window.location.hostname}:5000`;
+// The Parcel dev server proxies /api and /socket.io to the backend (see
+// .proxyrc.json), so the app always talks to the same origin it was loaded
+// from. One origin means one HTTPS certificate to accept on a phone, and
+// HTTPS is required for microphone access (voice messages).
+export const API_BASE = window.location.origin;

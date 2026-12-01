@@ -58,6 +58,42 @@ const downloadImage = async (dataUrl, timestamp) => {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
 
+const isAudioDataUrl = (s) => typeof s === 'string' && s.startsWith('data:audio/');
+
+const MAX_VOICE_SECONDS = 120;
+
+// Pick a recording format this browser supports. Opus/WebM on Chrome and
+// Android; AAC/MP4 on Safari. Both play back on current browsers.
+const pickAudioMimeType = () => {
+  const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+  return candidates.find(t => window.MediaRecorder?.isTypeSupported?.(t)) || '';
+};
+
+const blobToDataUrl = (blob) => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(reader.result);
+  reader.onerror = () => reject(new Error('Could not read the recording'));
+  reader.readAsDataURL(blob);
+});
+
+const formatDuration = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+
+// Plays a decrypted voice note. Uses a Blob URL rather than the data: URL
+// directly, which some mobile browsers won't seek or play reliably.
+const VoiceMessage = ({ dataUrl }) => {
+  const [src, setSrc] = useState(null);
+  useEffect(() => {
+    let url;
+    fetch(dataUrl).then(r => r.blob()).then(b => { url = URL.createObjectURL(b); setSrc(url); });
+    return () => url && URL.revokeObjectURL(url);
+  }, [dataUrl]);
+  return (
+    <div className="message-content voice-message">
+      {src ? <audio controls preload="metadata" src={src} /> : 'Loading voice message…'}
+    </div>
+  );
+};
+
 const ChatScreen = ({ user, onLogout }) => {
   const [socket, setSocket] = useState(null);
   const [message, setMessage] = useState('');
@@ -70,6 +106,9 @@ const ChatScreen = ({ user, onLogout }) => {
   const [sendingImage, setSendingImage] = useState(false);
   const [sendError, setSendError] = useState('');
   const [viewImage, setViewImage] = useState(null);
+  const [recording, setRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const recorderRef = useRef(null);   // { recorder, stream, timer, cancelled }
   // The socket handler reads the current selection through a ref so the
   // connection doesn't have to be torn down every time a contact is picked.
   const selectedUserRef = useRef(null);
@@ -205,7 +244,68 @@ const ChatScreen = ({ user, onLogout }) => {
     }
   };
   
+  const startRecording = async () => {
+    setSendError('');
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+      setSendError(window.isSecureContext
+        ? 'This browser cannot record audio'
+        : 'Voice messages need HTTPS. Open the app with https:// instead of http://');
+      return;
+    }
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      setSendError('Microphone permission was denied');
+      return;
+    }
+
+    const mimeType = pickAudioMimeType();
+    const recorder = new MediaRecorder(stream, { ...(mimeType && { mimeType }), audioBitsPerSecond: 32000 });
+    const chunks = [];
+    const state = { recorder, stream, cancelled: false, timer: null };
+    recorderRef.current = state;
+
+    recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    recorder.onstop = async () => {
+      clearInterval(state.timer);
+      stream.getTracks().forEach(t => t.stop());
+      recorderRef.current = null;
+      setRecording(false);
+      if (state.cancelled || chunks.length === 0) return;
+      try {
+        const dataUrl = await blobToDataUrl(new Blob(chunks, { type: recorder.mimeType || mimeType || 'audio/webm' }));
+        if (!isAudioDataUrl(dataUrl)) throw new Error('Recording failed');
+        sendPayload('audio', dataUrl);
+      } catch (err) {
+        setSendError(err.message);
+      }
+    };
+
+    const startedAt = Date.now();
+    setRecordSeconds(0);
+    state.timer = setInterval(() => {
+      const secs = (Date.now() - startedAt) / 1000;
+      setRecordSeconds(secs);
+      if (secs >= MAX_VOICE_SECONDS) recorder.stop();
+    }, 250);
+
+    recorder.start();
+    setRecording(true);
+  };
+
+  const stopRecording = (cancel = false) => {
+    const state = recorderRef.current;
+    if (!state) return;
+    state.cancelled = cancel;
+    if (state.recorder.state !== 'inactive') state.recorder.stop();
+  };
+
+  // Release the microphone if the user leaves the chat while recording
+  useEffect(() => () => stopRecording(true), []);
+
   const selectUser = async (contact) => {
+    stopRecording(true);
     selectedUserRef.current = contact;
     setSelectedUser(contact);
     setMessages([]);
@@ -286,7 +386,13 @@ const ChatScreen = ({ user, onLogout }) => {
                     key={msg.id} 
                     className={`message ${msg.own || msg.sender === user.id ? 'message-own' : 'message-other'}`}
                   >
-                    {msg.type === 'image' ? (
+                    {msg.type === 'audio' ? (
+                      isAudioDataUrl(msg.content) ? (
+                        <VoiceMessage dataUrl={msg.content} />
+                      ) : (
+                        <div className="message-content">(voice message could not be decrypted)</div>
+                      )
+                    ) : msg.type === 'image' ? (
                       isImageDataUrl(msg.content) ? (
                         <img
                           className="message-image"
@@ -352,14 +458,42 @@ const ChatScreen = ({ user, onLogout }) => {
                   </svg>
                 )}
               </button>
-              <input
-                type="text"
-                placeholder="Type a secure message..."
-                value={message}
-                onChange={(e) => setMessage(e.target.value)}
-                onKeyPress={(e) => e.key === 'Enter' && handleSendMessage()}
-              />
-              <button onClick={handleSendMessage}>Send</button>
+              {recording ? (
+                <>
+                  <div className="recording-indicator">
+                    <span className="recording-dot" />
+                    Recording {formatDuration(recordSeconds)} / {formatDuration(MAX_VOICE_SECONDS)}
+                  </div>
+                  <button className="cancel-recording" onClick={() => stopRecording(true)}>Cancel</button>
+                  <button onClick={() => stopRecording(false)}>Send</button>
+                </>
+              ) : (
+                <>
+                  <input
+                    type="text"
+                    placeholder="Type a secure message..."
+                    value={message}
+                    onChange={(e) => setMessage(e.target.value)}
+                    onKeyPress={(e) => e.key === 'Enter' && handleSendMessage()}
+                  />
+                  {message.trim() ? (
+                    <button onClick={handleSendMessage}>Send</button>
+                  ) : (
+                    <button
+                      className="mic-button"
+                      onClick={startRecording}
+                      aria-label="Record a voice message"
+                      title="Record a voice message"
+                    >
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <rect x="9" y="2" width="6" height="12" rx="3" />
+                        <path d="M5 10a7 7 0 0 0 14 0" />
+                        <path d="M12 17v5" />
+                      </svg>
+                    </button>
+                  )}
+                </>
+              )}
             </div>
           </>
         ) : (

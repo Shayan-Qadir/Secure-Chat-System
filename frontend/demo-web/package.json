@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "Web demo for secure chat system",
   "scripts": {
-    "start": "parcel index.html --host 0.0.0.0",
+    "start": "parcel index.html --host 0.0.0.0 --https --cert .cert/cert.pem --key .cert/key.pem",
     "build": "parcel build index.html"
   },
   "dependencies": {

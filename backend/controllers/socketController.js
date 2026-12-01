@@ -9,7 +9,8 @@ const onlineUsers = new Map();
 // Max length of the (encrypted, base64) message body per type
 const MAX_CONTENT_LENGTH = {
   text: 20 * 1024,
-  image: 4 * 1024 * 1024
+  image: 4 * 1024 * 1024,
+  audio: 4 * 1024 * 1024
 };
 
 // Store DH key exchanges in progress
@@ -139,11 +140,12 @@ module.exports = (io, socket) => {
       if (!senderId) {
         return socket.emit('error', 'Not authenticated');
       }
-      if (!['text', 'image'].includes(type)) {
-        return socket.emit('error', 'Only text and image messages are supported');
+      if (!Object.hasOwn(MAX_CONTENT_LENGTH, type)) {
+        return socket.emit('error', 'Only text, image and voice messages are supported');
       }
       if (typeof encryptedMessage !== 'string' || encryptedMessage.length > MAX_CONTENT_LENGTH[type]) {
-        return socket.emit('error', type === 'image' ? 'Image is too large' : 'Message is too long');
+        const what = { text: 'Message is too long', image: 'Image is too large', audio: 'Voice message is too long' };
+        return socket.emit('error', what[type]);
       }
 
       // Save message to database
