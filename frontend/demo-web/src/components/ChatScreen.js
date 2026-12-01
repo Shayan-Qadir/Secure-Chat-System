@@ -14,6 +14,50 @@ const decrypt = (ciphertext) => {
   }
 };
 
+const MAX_IMAGE_DIMENSION = 1280;
+const MAX_IMAGE_FILE_BYTES = 20 * 1024 * 1024;
+
+// Re-encode any picked image as a downsized JPEG. This keeps payloads small
+// and means only plain pixel data is ever sent (no SVG scripts, no metadata).
+const imageFileToDataUrl = (file) => new Promise((resolve, reject) => {
+  const url = URL.createObjectURL(file);
+  const img = new Image();
+  img.onload = () => {
+    const scale = Math.min(1, MAX_IMAGE_DIMENSION / Math.max(img.width, img.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(img.width * scale);
+    canvas.height = Math.round(img.height * scale);
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff'; // JPEG has no transparency
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    URL.revokeObjectURL(url);
+    resolve(canvas.toDataURL('image/jpeg', 0.8));
+  };
+  img.onerror = () => {
+    URL.revokeObjectURL(url);
+    reject(new Error('Could not read that image'));
+  };
+  img.src = url;
+});
+
+const isImageDataUrl = (s) => typeof s === 'string' && s.startsWith('data:image/');
+
+// Save a decrypted image to the device. Goes through a Blob URL because long
+// data: URLs in a download link are unreliable on some mobile browsers.
+const downloadImage = async (dataUrl, timestamp) => {
+  const blob = await (await fetch(dataUrl)).blob();
+  const url = URL.createObjectURL(blob);
+  const stamp = new Date(timestamp || Date.now()).toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `secure-chat-${stamp}.jpg`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
 const ChatScreen = ({ user, onLogout }) => {
   const [socket, setSocket] = useState(null);
   const [message, setMessage] = useState('');
@@ -22,6 +66,10 @@ const ChatScreen = ({ user, onLogout }) => {
   const [selectedUser, setSelectedUser] = useState(null);
   const [connected, setConnected] = useState(false);
   const messagesEndRef = useRef(null);
+  const fileInputRef = useRef(null);
+  const [sendingImage, setSendingImage] = useState(false);
+  const [sendError, setSendError] = useState('');
+  const [viewImage, setViewImage] = useState(null);
   // The socket handler reads the current selection through a ref so the
   // connection doesn't have to be torn down every time a contact is picked.
   const selectedUserRef = useRef(null);
@@ -81,11 +129,16 @@ const ChatScreen = ({ user, onLogout }) => {
         setMessages(prev => [...prev, {
           id: messageData.id,
           sender: messageData.senderId,
+          type: messageData.type || 'text',
           content: decrypt(messageData.encryptedMessage),
           timestamp: messageData.timestamp || new Date().toISOString(),
           own: false
         }]);
       }
+    });
+
+    newSocket.on('error', (msg) => {
+      if (typeof msg === 'string') setSendError(msg);
     });
 
     return () => {
@@ -98,31 +151,58 @@ const ChatScreen = ({ user, onLogout }) => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
   
-  const handleSendMessage = () => {
-    if (!message.trim() || !selectedUser || !socket) return;
-    
-    // For demo purposes, we create a simple object that simulates the encrypted message
-    const simulatedEncryptedMessage = CryptoJS.AES.encrypt(message, 'demo-key').toString();
-    
+  // Encrypt and send one message (text or image data URL), and show it locally.
+  const sendPayload = (type, plaintext) => {
     // For demo - in a real app this would include proper encryption, signing, etc.
     socket.emit('sendMessage', {
       receiverId: selectedUser.id,
-      encryptedMessage: simulatedEncryptedMessage,
+      type,
+      encryptedMessage: CryptoJS.AES.encrypt(plaintext, DEMO_KEY).toString(),
       iv: CryptoJS.lib.WordArray.random(16).toString(CryptoJS.enc.Hex),
       signature: 'simulated-signature',
       expiryTime: null
     });
-    
-    // Add message to local state
+
     setMessages(prev => [...prev, {
       id: Date.now().toString(),
       sender: user.id,
-      content: message,
+      type,
+      content: plaintext,
       timestamp: new Date().toISOString(),
       own: true
     }]);
-    
+  };
+
+  const handleSendMessage = () => {
+    if (!message.trim() || !selectedUser || !socket) return;
+    setSendError('');
+    sendPayload('text', message);
     setMessage('');
+  };
+
+  const handleImagePicked = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = ''; // allow picking the same file again
+    if (!file || !selectedUser || !socket) return;
+    setSendError('');
+
+    if (!file.type.startsWith('image/')) {
+      setSendError('Only images can be sent');
+      return;
+    }
+    if (file.size > MAX_IMAGE_FILE_BYTES) {
+      setSendError('Image is too large (max 20 MB)');
+      return;
+    }
+
+    setSendingImage(true);
+    try {
+      sendPayload('image', await imageFileToDataUrl(file));
+    } catch (err) {
+      setSendError(err.message);
+    } finally {
+      setSendingImage(false);
+    }
   };
   
   const selectUser = async (contact) => {
@@ -137,6 +217,7 @@ const ChatScreen = ({ user, onLogout }) => {
       setMessages(res.data.messages.map(m => ({
         id: m._id,
         sender: m.sender,
+        type: m.type || 'text',
         content: decrypt(m.content),
         timestamp: m.createdAt,
         own: String(m.sender) === String(user.id)
@@ -205,9 +286,23 @@ const ChatScreen = ({ user, onLogout }) => {
                     key={msg.id} 
                     className={`message ${msg.own || msg.sender === user.id ? 'message-own' : 'message-other'}`}
                   >
-                    <div className="message-content">
-                      {msg.content}
-                    </div>
+                    {msg.type === 'image' ? (
+                      isImageDataUrl(msg.content) ? (
+                        <img
+                          className="message-image"
+                          src={msg.content}
+                          alt="Shared image"
+                          onClick={() => setViewImage(msg)}
+                          onLoad={() => messagesEndRef.current?.scrollIntoView()}
+                        />
+                      ) : (
+                        <div className="message-content">(image could not be decrypted)</div>
+                      )
+                    ) : (
+                      <div className="message-content">
+                        {msg.content}
+                      </div>
+                    )}
                     <div className="message-meta">
                       <span>
                         {new Date(msg.timestamp).toLocaleTimeString([], { 
@@ -218,6 +313,14 @@ const ChatScreen = ({ user, onLogout }) => {
                       {msg.own && (
                         <span style={{ marginLeft: '5px', fontSize: '14px' }}>✓</span>
                       )}
+                      {msg.type === 'image' && isImageDataUrl(msg.content) && (
+                        <button
+                          className="download-link"
+                          onClick={() => downloadImage(msg.content, msg.timestamp)}
+                        >
+                          Download
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))
@@ -225,7 +328,30 @@ const ChatScreen = ({ user, onLogout }) => {
               <div ref={messagesEndRef} />
             </div>
             
+            {sendError && <div className="send-error">{sendError}</div>}
             <div className="chat-input">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                style={{ display: 'none' }}
+                onChange={handleImagePicked}
+              />
+              <button
+                className="attach-button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={sendingImage}
+                aria-label="Send an image"
+                title="Send an image"
+              >
+                {sendingImage ? '…' : (
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="3" y="3" width="18" height="18" rx="2" />
+                    <circle cx="8.5" cy="8.5" r="1.5" />
+                    <path d="M21 15l-5-5L5 21" />
+                  </svg>
+                )}
+              </button>
               <input
                 type="text"
                 placeholder="Type a secure message..."
@@ -240,6 +366,20 @@ const ChatScreen = ({ user, onLogout }) => {
           <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', height: '100%' }}>
             <h3>Welcome to Secure Chat</h3>
             <p style={{ marginTop: '10px', color: '#666' }}>Select a contact to start chatting</p>
+          </div>
+        )}
+
+        {viewImage && (
+          <div className="image-viewer" onClick={() => setViewImage(null)}>
+            <img src={viewImage.content} alt="Shared image, full size" />
+            <div className="image-viewer-actions">
+              <button
+                onClick={(e) => { e.stopPropagation(); downloadImage(viewImage.content, viewImage.timestamp); }}
+              >
+                Download
+              </button>
+              <button onClick={() => setViewImage(null)}>Close</button>
+            </div>
           </div>
         )}
       </div>

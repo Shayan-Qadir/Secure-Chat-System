@@ -15,6 +15,11 @@ const MessageSchema = new mongoose.Schema({
     type: String,
     required: true
   },
+  type: {
+    type: String,
+    enum: ['text', 'image'],
+    default: 'text'
+  },
   iv: {
     type: String,
     required: true

@@ -85,7 +85,9 @@ const io = socketio(server, {
   cors: {
     origin: '*',
     methods: ['GET', 'POST']
-  }
+  },
+  // Room for encrypted images (client downsizes them to well under this)
+  maxHttpBufferSize: 5 * 1024 * 1024
 });
 
 // Socket.io connection handling

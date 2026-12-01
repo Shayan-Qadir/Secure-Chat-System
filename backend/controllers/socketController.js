@@ -6,6 +6,12 @@ const Message = require('../models/Message');
 // Store online users and their socket IDs
 const onlineUsers = new Map();
 
+// Max length of the (encrypted, base64) message body per type
+const MAX_CONTENT_LENGTH = {
+  text: 20 * 1024,
+  image: 4 * 1024 * 1024
+};
+
 // Store DH key exchanges in progress
 const keyExchanges = new Map();
 
@@ -127,14 +133,24 @@ module.exports = (io, socket) => {
   });
 
   // Handle sending encrypted message
-  socket.on('sendMessage', async ({ receiverId, encryptedMessage, iv, signature, expiryTime }) => {
+  socket.on('sendMessage', async ({ receiverId, encryptedMessage, iv, signature, expiryTime, type = 'text' }) => {
     try {
       const senderId = socket.userId;
-      
+      if (!senderId) {
+        return socket.emit('error', 'Not authenticated');
+      }
+      if (!['text', 'image'].includes(type)) {
+        return socket.emit('error', 'Only text and image messages are supported');
+      }
+      if (typeof encryptedMessage !== 'string' || encryptedMessage.length > MAX_CONTENT_LENGTH[type]) {
+        return socket.emit('error', type === 'image' ? 'Image is too large' : 'Message is too long');
+      }
+
       // Save message to database
       const message = await Message.create({
         sender: senderId,
         receiver: receiverId,
+        type,
         content: encryptedMessage,
         iv: iv,
         signature: signature,
@@ -148,6 +164,7 @@ module.exports = (io, socket) => {
           id: message._id,
           senderId,
           senderUsername: socket.username,
+          type,
           encryptedMessage,
           iv,
           signature,

@@ -310,3 +310,97 @@ body {
         font-size: 16px;
     }
 }
+
+/* ---------- Images ---------- */
+.message-image {
+    display: block;
+    max-width: min(100%, 320px);
+    max-height: 320px;
+    border-radius: 12px;
+    border: 1px solid #e0e0e0;
+    cursor: zoom-in;
+    object-fit: cover;
+}
+
+.message-own .message-image {
+    align-self: flex-end;
+}
+
+.attach-button {
+    background: none !important;
+    color: #4A90E2 !important;
+    padding: 8px 10px 8px 0 !important;
+    display: flex;
+    align-items: center;
+}
+
+.attach-button:disabled {
+    opacity: 0.5;
+    cursor: wait;
+}
+
+.send-error {
+    padding: 8px 15px;
+    font-size: 14px;
+    color: #c62828;
+    background: #fdecea;
+    border-top: 1px solid #f5c6cb;
+}
+
+.image-viewer {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.85);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    z-index: 100;
+    cursor: zoom-out;
+}
+
+.image-viewer img {
+    max-width: 100%;
+    max-height: 100%;
+    border-radius: 4px;
+}
+
+.download-link {
+    background: none;
+    border: none;
+    color: #4A90E2;
+    font-size: 12px;
+    margin-left: 8px;
+    padding: 0;
+    cursor: pointer;
+    text-decoration: underline;
+}
+
+.image-viewer {
+    flex-direction: column;
+    gap: 12px;
+}
+
+.image-viewer img {
+    max-height: calc(100% - 60px);
+}
+
+.image-viewer-actions {
+    display: flex;
+    gap: 10px;
+}
+
+.image-viewer-actions button {
+    background: #fff;
+    color: #333;
+    border: none;
+    border-radius: 20px;
+    padding: 10px 22px;
+    font-size: 15px;
+    cursor: pointer;
+}
+
+.image-viewer-actions button:first-child {
+    background: #4A90E2;
+    color: #fff;
+}
