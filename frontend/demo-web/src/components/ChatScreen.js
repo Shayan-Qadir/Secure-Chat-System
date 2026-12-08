@@ -249,13 +249,19 @@ const VoiceMessage = ({ dataUrl, own }) => {
   );
 };
 
-const ChatScreen = ({ user, onLogout }) => {
+const ChatScreen = ({ user, onLogout, onSetup2FA }) => {
   const [socket, setSocket] = useState(null);
   const [message, setMessage] = useState('');
   const [messages, setMessages] = useState([]);
   const [onlineUsers, setOnlineUsers] = useState([]);
   const [selectedUser, setSelectedUser] = useState(null);
-  const [connected, setConnected] = useState(false);
+  // connected = logged in on the live socket. The banner only shows after we've been
+  // connected once, so it doesn't flash while the page first loads.
+  const [connected, setConnected] = useState(true);
+  const authedRef = useRef(false);
+  const everConnectedRef = useRef(false);
+  const outboxRef = useRef([]);   // messages sent but not yet confirmed by the server
+  const loadHistoryRef = useRef(null);   // latest loadHistory, for the socket handlers
   const messagesEndRef = useRef(null);
   const fileInputRef = useRef(null);
   const [sendingImage, setSendingImage] = useState(false);
@@ -270,6 +276,53 @@ const ChatScreen = ({ user, onLogout }) => {
   const selectedUserRef = useRef(null);
   useEffect(() => { selectedUserRef.current = selectedUser; }, [selectedUser]);
 
+  // Notifications: unread count per contact id, and a small pop-up for the latest message
+  const [unread, setUnread] = useState({});
+  const [toast, setToast] = useState(null);   // { senderId, from, text }
+  const toastTimerRef = useRef(null);
+
+  // Ask once for permission to show system notifications (used when the tab is in the background)
+  useEffect(() => {
+    if ('Notification' in window && Notification.permission === 'default') {
+      Notification.requestPermission().catch(() => {});
+    }
+  }, []);
+
+  // Show the total unread count in the browser tab title, e.g. "(2) Secure Chat - Demo"
+  useEffect(() => {
+    const base = 'Secure Chat - Demo';
+    const total = Object.values(unread).reduce((a, b) => a + b, 0);
+    document.title = total ? `(${total}) ${base}` : base;
+    return () => { document.title = base; };
+  }, [unread]);
+
+  useEffect(() => () => clearTimeout(toastTimerRef.current), []);
+
+  const notify = (messageData) => {
+    const from = messageData.senderUsername || 'Someone';
+    const type = messageData.type || 'text';
+    const text = type === 'image' ? 'Sent a photo'
+      : type === 'audio' ? 'Sent a voice message'
+      : decrypt(messageData.encryptedMessage).slice(0, 80);
+    const senderId = String(messageData.senderId);
+    const chatOpen = senderId === String(selectedUserRef.current?.id);
+
+    if (!chatOpen) {
+      setUnread(prev => ({ ...prev, [senderId]: (prev[senderId] || 0) + 1 }));
+      setToast({ senderId, from, text });
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = setTimeout(() => setToast(null), 5000);
+    }
+
+    // System notification only when the user isn't looking at this tab
+    if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+      try {
+        const n = new Notification(`New message from ${from}`, { body: text, tag: `chat-${senderId}` });
+        n.onclick = () => { window.focus(); n.close(); };
+      } catch (e) { /* some browsers only allow notifications from a service worker */ }
+    }
+  };
+
   // Initialize socket connection
   useEffect(() => {
     const newSocket = io(API_BASE);
@@ -279,17 +332,33 @@ const ChatScreen = ({ user, onLogout }) => {
     
     newSocket.on('connect', () => {
       console.log('Socket connected');
-      setConnected(true);
       newSocket.emit('authenticate', token);
     });
-    
+
     newSocket.on('disconnect', () => {
       console.log('Socket disconnected');
-      setConnected(false);
+      authedRef.current = false;
+      if (everConnectedRef.current) setConnected(false);
     });
-    
+
     newSocket.on('onlineUsers', (users) => {
-      const filteredUsers = users.filter(u => u.id !== user.id);
+      // The server sends this list at the end of a successful 'authenticate', so it is
+      // the signal that we are logged in on the socket and can (re)send pending messages.
+      const isReconnect = everConnectedRef.current;
+      authedRef.current = true;
+      everConnectedRef.current = true;
+      setConnected(true);
+      outboxRef.current.forEach(item => newSocket.emit('sendMessage', item));
+      // After an outage, refresh the open chat: messages sent to us while we were
+      // disconnected were only stored in the database, not pushed to us.
+      if (isReconnect && selectedUserRef.current) {
+        loadHistoryRef.current?.(selectedUserRef.current);
+      }
+
+      // Everyone in this list is online right now; mark them so the dot is green
+      const filteredUsers = users
+        .filter(u => u.id !== user.id)
+        .map(u => ({ ...u, online: true }));
       setOnlineUsers(filteredUsers);
     });
     
@@ -319,6 +388,7 @@ const ChatScreen = ({ user, onLogout }) => {
     });
     
     newSocket.on('newMessage', (messageData) => {
+      notify(messageData);
       // Messages from other contacts are loaded from history when opened.
       if (String(messageData.senderId) === String(selectedUserRef.current?.id)) {
         setMessages(prev => [...prev, {
@@ -336,6 +406,25 @@ const ChatScreen = ({ user, onLogout }) => {
       if (typeof msg === 'string') setSendError(msg);
     });
 
+    // The server saved our message: drop it from the outbox and show the tick
+    newSocket.on('messageSent', ({ id, clientId }) => {
+      if (!clientId) return;
+      outboxRef.current = outboxRef.current.filter(item => item.clientId !== clientId);
+      setMessages(prev => (
+        // If a history reload already brought this message in, drop the pending copy
+        prev.some(m => String(m.id) === String(id))
+          ? prev.filter(m => m.id !== clientId)
+          : prev.map(m => (m.id === clientId ? { ...m, id, status: 'sent' } : m))
+      ));
+    });
+
+    // The server rejected our message (too large, etc.): don't retry it
+    newSocket.on('messageFailed', ({ clientId }) => {
+      if (!clientId) return;
+      outboxRef.current = outboxRef.current.filter(item => item.clientId !== clientId);
+      setMessages(prev => prev.map(m => (m.id === clientId ? { ...m, status: 'failed' } : m)));
+    });
+
     return () => {
       newSocket.disconnect();
     };
@@ -348,23 +437,31 @@ const ChatScreen = ({ user, onLogout }) => {
   
   // Encrypt and send one message (text or image data URL), and show it locally.
   const sendPayload = (type, plaintext) => {
+    const clientId = `c-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     // For demo - in a real app this would include proper encryption, signing, etc.
-    socket.emit('sendMessage', {
+    const item = {
+      clientId,
       receiverId: selectedUser.id,
       type,
       encryptedMessage: CryptoJS.AES.encrypt(plaintext, DEMO_KEY).toString(),
       iv: CryptoJS.lib.WordArray.random(16).toString(CryptoJS.enc.Hex),
       signature: 'simulated-signature',
-      expiryTime: null
-    });
+      expiryTime: null,
+      sentAt: new Date().toISOString()   // client-side only (shown while pending)
+    };
+    // Keep it in the outbox until the server confirms (messageSent). If we're offline
+    // it is sent when the connection is back and we're logged in again.
+    outboxRef.current = [...outboxRef.current, item];
+    if (authedRef.current) socket.emit('sendMessage', item);
 
     setMessages(prev => [...prev, {
-      id: Date.now().toString(),
+      id: clientId,
       sender: user.id,
       type,
       content: plaintext,
       timestamp: new Date().toISOString(),
-      own: true
+      own: true,
+      status: 'sending'
     }]);
   };
 
@@ -494,29 +591,79 @@ const ChatScreen = ({ user, onLogout }) => {
     selectedUserRef.current = contact;
     setSelectedUser(contact);
     setMessages([]);
+    // Opening the chat marks its messages as read
+    setUnread(prev => { const next = { ...prev }; delete next[String(contact.id)]; return next; });
+    setToast(t => (t && t.senderId === String(contact.id) ? null : t));
+    await loadHistory(contact);
+  };
+
+  // Load a chat's history from the server (also used after a reconnect, to pick up
+  // anything that arrived while our connection was down).
+  const loadHistory = async (contact) => {
+    // Our own messages to this contact that the server hasn't confirmed yet (e.g. sent
+    // while the connection was down). History doesn't have them, so show them after it.
+    const pending = () => outboxRef.current
+      .filter(item => String(item.receiverId) === String(contact.id))
+      .map(item => ({
+        id: item.clientId,
+        sender: user.id,
+        type: item.type,
+        content: decrypt(item.encryptedMessage),
+        timestamp: item.sentAt,
+        own: true,
+        status: 'sending'
+      }));
     try {
       const res = await axios.get(`${API_BASE}/api/chats/${contact.id}`, {
         headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
       });
       if (selectedUserRef.current?.id !== contact.id) return; // switched away meanwhile
-      setMessages(res.data.messages.map(m => ({
+      setMessages([...res.data.messages.map(m => ({
         id: m._id,
         sender: m.sender,
         type: m.type || 'text',
         content: decrypt(m.content),
         timestamp: m.createdAt,
         own: String(m.sender) === String(user.id)
-      })));
+      })), ...pending()]);
     } catch (err) {
-      console.error('Failed to load chat history:', err);
+      console.warn('Failed to load chat history:', err);
+      if (selectedUserRef.current?.id === contact.id) setMessages(pending());
     }
   };
+  loadHistoryRef.current = loadHistory;
   
   return (
     <div className={`chat-container ${selectedUser ? 'has-selection' : ''}`}>
+      {!connected && (
+        <div className="connection-banner" role="alert">
+          Connection lost. Reconnecting… Messages you send will be delivered when it's back.
+        </div>
+      )}
+      {toast && (
+        <div
+          className="message-toast"
+          role="status"
+          onClick={() => {
+            const contact = onlineUsers.find(u => String(u.id) === toast.senderId);
+            if (contact) selectUser(contact);
+            setToast(null);
+          }}
+        >
+          <strong>New message from {toast.from}</strong>
+          <span>{toast.text}</span>
+        </div>
+      )}
       <div className="sidebar">
         <div className="sidebar-header">
           <h2>Contacts</h2>
+          {user?.twoFactorEnabled ? (
+            <span style={{ fontSize: '12px', opacity: 0.85 }}>2FA on</span>
+          ) : (
+            <button onClick={onSetup2FA} style={{ background: 'none', border: '1px solid white', borderRadius: '4px', color: 'white', cursor: 'pointer', padding: '2px 8px' }}>
+              Enable 2FA
+            </button>
+          )}
           <button onClick={onLogout} style={{ background: 'none', border: 'none', color: 'white', cursor: 'pointer' }}>
             Logout
           </button>
@@ -529,8 +676,14 @@ const ChatScreen = ({ user, onLogout }) => {
               className={`user-item ${selectedUser?.id === u.id ? 'active' : ''}`}
               onClick={() => selectUser(u)}
             >
-              <div className={`status-indicator ${u.online ? 'online' : 'offline'}`}></div>
+              {/* while our own connection is down we can't know who is online: show grey */}
+              <div className={`status-indicator ${connected && u.online ? 'online' : 'offline'}`}></div>
               <span>{u.username}</span>
+              {unread[String(u.id)] > 0 && (
+                <span className="unread-badge" aria-label={`${unread[String(u.id)]} unread`}>
+                  {unread[String(u.id)]}
+                </span>
+              )}
             </li>
           ))}
           
@@ -553,7 +706,8 @@ const ChatScreen = ({ user, onLogout }) => {
               >
                 ←
               </button>
-              <div className={`status-indicator ${selectedUser.online ? 'online' : 'offline'}`}></div>
+              {/* look up live status; selectedUser is a snapshot from when it was clicked */}
+              <div className={`status-indicator ${connected && onlineUsers.find(u => u.id === selectedUser.id)?.online ? 'online' : 'offline'}`}></div>
               <h3>{selectedUser.username}</h3>
             </div>
             
@@ -601,7 +755,13 @@ const ChatScreen = ({ user, onLogout }) => {
                           minute:'2-digit' 
                         })}
                       </span>
-                      {msg.own && (
+                      {msg.own && msg.status === 'sending' && (
+                        <span className="msg-status" title="Waiting for the server">Sending…</span>
+                      )}
+                      {msg.own && msg.status === 'failed' && (
+                        <span className="msg-status failed">Not sent</span>
+                      )}
+                      {msg.own && msg.status !== 'sending' && msg.status !== 'failed' && (
                         <span style={{ marginLeft: '5px', fontSize: '14px' }}>✓</span>
                       )}
                       {msg.type === 'image' && isImageDataUrl(msg.content) && (

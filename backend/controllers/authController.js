@@ -105,7 +105,8 @@ exports.login = async (req, res, next) => {
       const verified = speakeasy.totp.verify({
         secret: user.twoFactorSecret,
         encoding: 'base32',
-        token: token
+        token: token,
+        window: 1 // also accept the previous/next 30 s code (typing delay, clock drift)
       });
 
       if (!verified) {
@@ -170,7 +171,8 @@ exports.verify2FA = async (req, res, next) => {
     const verified = speakeasy.totp.verify({
       secret: user.twoFactorSecret,
       encoding: 'base32',
-      token: token
+      token: token,
+      window: 1 // also accept the previous/next 30 s code (typing delay, clock drift)
     });
 
     if (!verified) {

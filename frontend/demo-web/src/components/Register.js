@@ -35,7 +35,7 @@ const Register = ({ onRegister, onLoginClick }) => {
       
       onRegister(response.data.user, response.data.token);
     } catch (err) {
-      console.error('Registration error:', err);
+      console.warn('Registration error:', err);
       
       if (!err.response) {
         // No response from server - likely a connection issue
