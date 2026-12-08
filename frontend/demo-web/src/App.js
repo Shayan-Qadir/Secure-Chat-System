@@ -25,10 +25,10 @@ const App = () => {
       }
     };
     
+    // Check once on load (the "Retry Connection" button reloads the page to check again).
+    // No polling: every request counts against the backend's 100-per-15-min rate limit,
+    // and the chat screen tracks the live connection itself (see ChatScreen).
     checkServerStatus();
-    const interval = setInterval(checkServerStatus, 10000); // Check every 10 seconds
-    
-    return () => clearInterval(interval);
   }, []);
   
   // Check if user is already logged in
@@ -60,7 +60,7 @@ const App = () => {
       setScreen('chat');
       setServerStatus('connected');
     } catch (error) {
-      console.error('Error fetching user data:', error);
+      console.warn('Error fetching user data:', error);
       localStorage.removeItem('token');
       setToken(null);
       setScreen('login');
@@ -92,7 +92,21 @@ const App = () => {
     setScreen('setup2fa');
   };
   
+  // Ask the backend for a new 2FA secret + QR code, then show the setup screen
+  const startSetup2FA = async () => {
+    try {
+      const res = await axios.post(API_BASE + '/api/auth/setup-2fa', {}, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      handleSetup2FA(res.data);
+    } catch (error) {
+      console.warn('Error starting 2FA setup:', error);
+      alert(error.response?.data?.message || 'Could not start 2FA setup');
+    }
+  };
+
   const handleVerify2FA = () => {
+    setUser(prev => ({ ...prev, twoFactorEnabled: true }));
     setScreen('chat');
   };
   
@@ -148,13 +162,15 @@ const App = () => {
         />;
       case 'setup2fa':
         return <Setup2FA 
-          data={twoFAData} 
+          data={twoFAData}
           onVerify={handleVerify2FA}
+          onCancel={() => setScreen('chat')}
         />;
       case 'chat':
-        return <ChatScreen 
-          user={user} 
+        return <ChatScreen
+          user={user}
           onLogout={handleLogout}
+          onSetup2FA={startSetup2FA}
         />;
       default:
         return <Login 

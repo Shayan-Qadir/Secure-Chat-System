@@ -134,18 +134,24 @@ module.exports = (io, socket) => {
   });
 
   // Handle sending encrypted message
-  socket.on('sendMessage', async ({ receiverId, encryptedMessage, iv, signature, expiryTime, type = 'text' }) => {
+  // clientId: optional id chosen by the sender, echoed back so the client can tell
+  // which of its pending messages was saved (messageSent) or rejected (messageFailed).
+  socket.on('sendMessage', async ({ receiverId, encryptedMessage, iv, signature, expiryTime, type = 'text', clientId }) => {
+    const fail = (msg) => {
+      socket.emit('error', msg);
+      socket.emit('messageFailed', { clientId, error: msg });
+    };
     try {
       const senderId = socket.userId;
       if (!senderId) {
-        return socket.emit('error', 'Not authenticated');
+        return fail('Not authenticated');
       }
       if (!Object.hasOwn(MAX_CONTENT_LENGTH, type)) {
-        return socket.emit('error', 'Only text, image and voice messages are supported');
+        return fail('Only text, image and voice messages are supported');
       }
       if (typeof encryptedMessage !== 'string' || encryptedMessage.length > MAX_CONTENT_LENGTH[type]) {
         const what = { text: 'Message is too long', image: 'Image is too large', audio: 'Voice message is too long' };
-        return socket.emit('error', what[type]);
+        return fail(what[type]);
       }
 
       // Save message to database
@@ -178,13 +184,14 @@ module.exports = (io, socket) => {
       // Acknowledge message receipt
       socket.emit('messageSent', {
         id: message._id,
+        clientId,
         receiverId,
         timestamp: message.createdAt
       });
-      
+
     } catch (error) {
       console.error('Send message error:', error);
-      socket.emit('error', 'Failed to send message');
+      fail('Failed to send message');
     }
   });
 

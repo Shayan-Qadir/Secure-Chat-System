@@ -2,7 +2,7 @@ import { API_BASE } from '../config';
 import React, { useState } from 'react';
 import axios from 'axios';
 
-const Setup2FA = ({ data, onVerify }) => {
+const Setup2FA = ({ data, onVerify, onCancel }) => {
   const [token, setToken] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -16,7 +16,8 @@ const Setup2FA = ({ data, onVerify }) => {
       await axios.post(API_BASE + '/api/auth/verify-2fa', { token });
       onVerify();
     } catch (err) {
-      console.error('2FA verification error:', err);
+      // warn, not error: Parcel's dev overlay covers the page on console.error
+      console.warn('2FA verification error:', err);
       setError(err.response?.data?.message || '2FA verification failed');
     } finally {
       setLoading(false);
@@ -70,6 +71,16 @@ const Setup2FA = ({ data, onVerify }) => {
             {loading ? 'Verifying...' : 'Verify and Enable 2FA'}
           </button>
         </form>
+
+        {onCancel && (
+          <button
+            type="button"
+            onClick={onCancel}
+            style={{ marginTop: '12px', background: 'none', border: 'none', color: '#4A90E2', cursor: 'pointer' }}
+          >
+            Cancel
+          </button>
+        )}
       </div>
     </div>
   );

@@ -33,7 +33,8 @@ const Login = ({ onLogin, onSetup2FA, onRegisterClick }) => {
       
       onLogin(response.data.user, response.data.token);
     } catch (err) {
-      console.error('Login error:', err);
+      // warn, not error: Parcel's dev overlay covers the page on console.error
+      console.warn('Login error:', err);
       
       if (!err.response) {
         // No response from server - likely a connection issue
