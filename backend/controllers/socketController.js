@@ -226,6 +226,32 @@ module.exports = (io, socket) => {
     }
   });
 
+  // Delete a message for everyone. Only the sender may delete it. It is removed from
+  // the database right away, and both sides are told so their screens update live.
+  socket.on('deleteMessage', async ({ messageId } = {}) => {
+    try {
+      if (!socket.userId) {
+        return socket.emit('error', 'Not authenticated');
+      }
+      const message = await Message.findById(messageId);
+      if (!message || message.sender.toString() !== socket.userId.toString()) {
+        return socket.emit('error', 'Message not found or not authorized');
+      }
+
+      await Message.deleteOne({ _id: message._id });
+
+      const payload = { messageId: String(message._id), senderId: String(message.sender) };
+      const receiverSocketId = onlineUsers.get(message.receiver.toString());
+      if (receiverSocketId) {
+        io.to(receiverSocketId).emit('messageDeleted', payload);
+      }
+      socket.emit('messageDeleted', payload);
+    } catch (error) {
+      console.error('Delete message error:', error);
+      socket.emit('error', 'Failed to delete message');
+    }
+  });
+
   // Handle disconnect
   socket.on('disconnect', () => {
     // Only drop the mapping if it still points at this socket; a reconnect
