@@ -21,6 +21,7 @@ echo   2. Messages (with sender / receiver names)
 echo   3. Messages between two users
 echo   4. Message count per user and type
 echo   5. Row count per collection
+echo   6. Image / audio messages (stored size)
 echo   0. Exit
 echo.
 set "choice="
@@ -32,6 +33,7 @@ if "%choice%"=="1" goto run
 if "%choice%"=="2" goto run
 if "%choice%"=="4" goto run
 if "%choice%"=="5" goto run
+if "%choice%"=="6" goto run
 echo Invalid choice.
 goto menu
 

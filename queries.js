@@ -72,4 +72,28 @@ switch (choice) {
   case 5: // SELECT COUNT(*) per table
     show('TABLE SIZES', ['users', 'messages'].map((c) => ({ collection: c, rows: db[c].countDocuments() })));
     break;
+
+  case 6: { // Images and voice notes: stored inline in messages.content as encrypted base64
+    const kb = (n) => Math.round(n / 1024 * 10) / 10;
+    show('IMAGE / AUDIO MESSAGES', db.messages.aggregate([
+      { $match: { type: { $in: ['image', 'audio'] } } },
+      { $lookup: { from: 'users', localField: 'sender', foreignField: '_id', as: 's' } },
+      { $lookup: { from: 'users', localField: 'receiver', foreignField: '_id', as: 'r' } },
+      { $addFields: { bytes: { $strLenBytes: '$content' } } },
+      { $sort: { createdAt: 1 } },
+    ]).toArray().map((m) => ({
+      sender: m.s[0] ? m.s[0].username : '(deleted)',
+      receiver: m.r[0] ? m.r[0].username : '(deleted)',
+      type: m.type,
+      'stored KB': kb(m.bytes),
+      'approx raw KB': kb(m.bytes / 1.8), // data URL base64 + AES base64 ~ 1.8x
+      'content start': cut(m.content, 20),
+      createdAt: when(m.createdAt),
+    })));
+    show('TOTAL SIZE PER TYPE', db.messages.aggregate([
+      { $group: { _id: '$type', count: { $sum: 1 }, bytes: { $sum: { $strLenBytes: '$content' } } } },
+      { $sort: { _id: 1 } },
+    ]).toArray().map((g) => ({ type: g._id, messages: g.count, 'stored KB': kb(g.bytes) })));
+    break;
+  }
 }
