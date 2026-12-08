@@ -276,7 +276,8 @@ const ChatScreen = ({ user, onLogout, onSetup2FA }) => {
   const selectedUserRef = useRef(null);
   useEffect(() => { selectedUserRef.current = selectedUser; }, [selectedUser]);
 
-  // Notifications: unread count per contact id, and a small pop-up for the latest message
+  // Notifications: unread message ids per contact id ({ [contactId]: [messageId, ...] }),
+  // so a deleted unread message can be taken off the count, and a pop-up for the latest one
   const [unread, setUnread] = useState({});
   const [toast, setToast] = useState(null);   // { senderId, from, text }
   const toastTimerRef = useRef(null);
@@ -291,7 +292,7 @@ const ChatScreen = ({ user, onLogout, onSetup2FA }) => {
   // Show the total unread count in the browser tab title, e.g. "(2) Secure Chat - Demo"
   useEffect(() => {
     const base = 'Secure Chat - Demo';
-    const total = Object.values(unread).reduce((a, b) => a + b, 0);
+    const total = Object.values(unread).reduce((sum, ids) => sum + ids.length, 0);
     document.title = total ? `(${total}) ${base}` : base;
     return () => { document.title = base; };
   }, [unread]);
@@ -308,8 +309,8 @@ const ChatScreen = ({ user, onLogout, onSetup2FA }) => {
     const chatOpen = senderId === String(selectedUserRef.current?.id);
 
     if (!chatOpen) {
-      setUnread(prev => ({ ...prev, [senderId]: (prev[senderId] || 0) + 1 }));
-      setToast({ senderId, from, text });
+      setUnread(prev => ({ ...prev, [senderId]: [...(prev[senderId] || []), String(messageData.id)] }));
+      setToast({ senderId, from, text, messageId: String(messageData.id) });
       clearTimeout(toastTimerRef.current);
       toastTimerRef.current = setTimeout(() => setToast(null), 5000);
     }
@@ -418,6 +419,21 @@ const ChatScreen = ({ user, onLogout, onSetup2FA }) => {
       ));
     });
 
+    // A message was deleted (by us, or by the other person): remove it everywhere
+    newSocket.on('messageDeleted', ({ messageId }) => {
+      const id = String(messageId);
+      setMessages(prev => prev.filter(m => String(m.id) !== id));
+      setUnread(prev => {
+        const next = {};
+        for (const [contactId, ids] of Object.entries(prev)) {
+          const left = ids.filter(x => x !== id);
+          if (left.length) next[contactId] = left;
+        }
+        return next;
+      });
+      setToast(t => (t && t.messageId === id ? null : t));
+    });
+
     // The server rejected our message (too large, etc.): don't retry it
     newSocket.on('messageFailed', ({ clientId }) => {
       if (!clientId) return;
@@ -463,6 +479,22 @@ const ChatScreen = ({ user, onLogout, onSetup2FA }) => {
       own: true,
       status: 'sending'
     }]);
+  };
+
+  // Delete one of our own messages for everyone. A message the server never accepted
+  // ("Not sent") only exists on this screen, so it is just removed locally.
+  const deleteMessage = (msg) => {
+    if (msg.status === 'failed') {
+      setMessages(prev => prev.filter(m => m.id !== msg.id));
+      return;
+    }
+    if (!window.confirm('Delete this message for everyone?')) return;
+    if (!socket || !connected) {
+      setSendError('Can\'t delete while the connection is down');
+      return;
+    }
+    setSendError('');
+    socket.emit('deleteMessage', { messageId: msg.id });
   };
 
   const handleSendMessage = () => {
@@ -679,9 +711,9 @@ const ChatScreen = ({ user, onLogout, onSetup2FA }) => {
               {/* while our own connection is down we can't know who is online: show grey */}
               <div className={`status-indicator ${connected && u.online ? 'online' : 'offline'}`}></div>
               <span>{u.username}</span>
-              {unread[String(u.id)] > 0 && (
-                <span className="unread-badge" aria-label={`${unread[String(u.id)]} unread`}>
-                  {unread[String(u.id)]}
+              {unread[String(u.id)]?.length > 0 && (
+                <span className="unread-badge" aria-label={`${unread[String(u.id)].length} unread`}>
+                  {unread[String(u.id)].length}
                 </span>
               )}
             </li>
@@ -770,6 +802,15 @@ const ChatScreen = ({ user, onLogout, onSetup2FA }) => {
                           onClick={() => downloadImage(msg.content, msg.timestamp)}
                         >
                           Download
+                        </button>
+                      )}
+                      {(msg.own || msg.sender === user.id) && msg.status !== 'sending' && (
+                        <button
+                          className="delete-link"
+                          onClick={() => deleteMessage(msg)}
+                          aria-label={msg.status === 'failed' ? 'Remove unsent message' : 'Delete message'}
+                        >
+                          {msg.status === 'failed' ? 'Remove' : 'Delete'}
                         </button>
                       )}
                     </div>
