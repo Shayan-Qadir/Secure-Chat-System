@@ -153,6 +153,9 @@ module.exports = (io, socket) => {
         const what = { text: 'Message is too long', image: 'Image is too large', audio: 'Voice message is too long' };
         return fail(what[type]);
       }
+      if (typeof iv !== 'string' || iv.length > 64) {
+        return fail('Missing encryption IV');
+      }
 
       // Save message to database
       const message = await Message.create({

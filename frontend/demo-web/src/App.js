@@ -5,11 +5,14 @@ import Register from './components/Register';
 import ChatScreen from './components/ChatScreen';
 import Setup2FA from './components/Setup2FA';
 import axios from 'axios';
+import { isSupported, ensureKeyPair } from './e2ee';
 
 const App = () => {
   const [screen, setScreen] = useState('login');
   const [token, setToken] = useState(null);
   const [user, setUser] = useState(null);
+  const [keys, setKeys] = useState(null);         // this browser's E2EE key pair
+  const [keyError, setKeyError] = useState('');
   const [twoFAData, setTwoFAData] = useState(null);
   const [serverStatus, setServerStatus] = useState('checking');
   
@@ -56,9 +59,8 @@ const App = () => {
           Authorization: `Bearer ${authToken}`
         }
       });
-      setUser({ ...res.data.data, id: res.data.data._id });
-      setScreen('chat');
       setServerStatus('connected');
+      openSession({ ...res.data.data, id: res.data.data._id }, authToken);
     } catch (error) {
       console.warn('Error fetching user data:', error);
       localStorage.removeItem('token');
@@ -71,21 +73,37 @@ const App = () => {
     }
   };
   
+  // Show the chat once this browser's key pair is loaded (or created on a new browser)
+  // and the server has its public key.
+  const openSession = async (userData, authToken) => {
+    setUser(userData);
+    setKeys(null);
+    setKeyError('');
+    setScreen('chat');
+    if (!isSupported()) {
+      setKeyError('End-to-end encryption needs a secure page. Open the app over https://');
+      return;
+    }
+    try {
+      setKeys(await ensureKeyPair(userData.id, userData.publicKey, (publicKey) =>
+        axios.put(API_BASE + '/api/auth/public-key', { publicKey }, {
+          headers: { Authorization: `Bearer ${authToken}` }
+        })
+      ));
+    } catch (error) {
+      console.warn('Key setup failed:', error);
+      setKeyError('Could not set up encryption keys: ' + (error.response?.data?.message || error.message));
+    }
+  };
+
   const handleLogin = (userData, authToken) => {
     setToken(authToken);
-    setUser(userData);
     localStorage.setItem('token', authToken);
-    setScreen('chat');
     setServerStatus('connected');
+    openSession(userData, authToken);
   };
-  
-  const handleRegister = (userData, authToken) => {
-    setToken(authToken);
-    setUser(userData);
-    localStorage.setItem('token', authToken);
-    setScreen('chat');
-    setServerStatus('connected');
-  };
+
+  const handleRegister = handleLogin;
   
   const handleSetup2FA = (data) => {
     setTwoFAData(data);
@@ -111,9 +129,12 @@ const App = () => {
   };
   
   const handleLogout = () => {
+    // The private key stays in IndexedDB on purpose: deleting it would make this
+    // account's history unreadable on this browser forever.
     localStorage.removeItem('token');
     setToken(null);
     setUser(null);
+    setKeys(null);
     setScreen('login');
     delete axios.defaults.headers.common['Authorization'];
   };
@@ -167,8 +188,17 @@ const App = () => {
           onCancel={() => setScreen('chat')}
         />;
       case 'chat':
+        if (keyError || !keys) {
+          return (
+            <div className="auth-container" style={{ padding: '20px', textAlign: 'center' }}>
+              <p>{keyError || 'Setting up end-to-end encryption…'}</p>
+              {keyError && <button className="btn" onClick={handleLogout}>Back to login</button>}
+            </div>
+          );
+        }
         return <ChatScreen
           user={user}
+          keys={keys}
           onLogout={handleLogout}
           onSetup2FA={startSetup2FA}
         />;

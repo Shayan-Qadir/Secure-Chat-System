@@ -3,6 +3,17 @@ const User = require('../models/User');
 const speakeasy = require('speakeasy');
 const qrcode = require('qrcode');
 
+// The E2EE public key must be a real ECDH P-256 key (base64 SPKI), as made by the
+// browser's Web Crypto. Anything else would make every chat with this user fail.
+const isValidPublicKey = (publicKey) => {
+  try {
+    const key = crypto.createPublicKey({ key: Buffer.from(publicKey, 'base64'), format: 'der', type: 'spki' });
+    return key.asymmetricKeyType === 'ec' && key.asymmetricKeyDetails.namedCurve === 'prime256v1';
+  } catch {
+    return false;
+  }
+};
+
 // @desc    Register user
 // @route   POST /api/auth/register
 // @access  Public
@@ -15,6 +26,13 @@ exports.register = async (req, res, next) => {
       return res.status(400).json({
         success: false,
         message: 'Please provide all required fields'
+      });
+    }
+
+    if (typeof publicKey !== 'string' || !isValidPublicKey(publicKey)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid encryption public key'
       });
     }
 
@@ -219,6 +237,30 @@ exports.getMe = async (req, res, next) => {
   }
 };
 
+// @desc    Publish this browser's E2EE public key (new browser, or an account made
+//          before real keys existed). The private key never reaches the server.
+// @route   PUT /api/auth/public-key
+// @access  Private
+exports.updatePublicKey = async (req, res) => {
+  try {
+    const { publicKey } = req.body;
+    if (typeof publicKey !== 'string' || !isValidPublicKey(publicKey)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid encryption public key'
+      });
+    }
+    await User.findByIdAndUpdate(req.user.id, { publicKey });
+    res.status(200).json({ success: true });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({
+      success: false,
+      message: 'Server error'
+    });
+  }
+};
+
 // Helper function to get token from model, create cookie and send response
 const sendTokenResponse = (user, statusCode, res) => {
   // Create token
@@ -231,6 +273,7 @@ const sendTokenResponse = (user, statusCode, res) => {
       id: user._id,
       username: user.username,
       email: user.email,
+      publicKey: user.publicKey,
       twoFactorEnabled: user.twoFactorEnabled
     }
   });

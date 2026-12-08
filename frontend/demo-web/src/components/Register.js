@@ -1,7 +1,7 @@
 import { API_BASE } from '../config';
 import React, { useState } from 'react';
 import axios from 'axios';
-import CryptoJS from 'crypto-js';
+import { isSupported, generateKeyPair, saveKeyPair } from '../e2ee';
 
 const Register = ({ onRegister, onLoginClick }) => {
   const [username, setUsername] = useState('');
@@ -23,16 +23,22 @@ const Register = ({ onRegister, onLoginClick }) => {
     setLoading(true);
     
     try {
-      // Generate a dummy public key for demo purposes
-      const publicKey = CryptoJS.lib.WordArray.random(32).toString(CryptoJS.enc.Base64);
-      
+      if (!isSupported()) {
+        setError('This browser can\'t do end-to-end encryption here. Open the app over https://');
+        return;
+      }
+      // ECDH P-256 key pair for end-to-end encryption. Only the public key is sent;
+      // the private key stays in this browser (IndexedDB).
+      const keys = await generateKeyPair();
+
       const response = await axios.post(API_BASE + '/api/auth/register', {
         username,
         email,
         password,
-        publicKey
+        publicKey: keys.publicKey
       });
-      
+      await saveKeyPair(response.data.user.id, keys);
+
       onRegister(response.data.user, response.data.token);
     } catch (err) {
       console.warn('Registration error:', err);

@@ -1,18 +1,8 @@
 import { API_BASE } from '../config';
 import React, { useState, useEffect, useRef } from 'react';
 import io from 'socket.io-client';
-import CryptoJS from 'crypto-js';
 import axios from 'axios';
-
-const DEMO_KEY = 'demo-key';
-
-const decrypt = (ciphertext) => {
-  try {
-    return CryptoJS.AES.decrypt(ciphertext, DEMO_KEY).toString(CryptoJS.enc.Utf8) || '(unable to decrypt)';
-  } catch {
-    return '(unable to decrypt)';
-  }
-};
+import { deriveChatKey, encryptMessage, decryptMessage, isLegacyCiphertext } from '../e2ee';
 
 const MAX_IMAGE_DIMENSION = 1280;
 const MAX_IMAGE_FILE_BYTES = 20 * 1024 * 1024;
@@ -249,7 +239,7 @@ const VoiceMessage = ({ dataUrl, own }) => {
   );
 };
 
-const ChatScreen = ({ user, onLogout, onSetup2FA }) => {
+const ChatScreen = ({ user, keys, onLogout, onSetup2FA }) => {
   const [socket, setSocket] = useState(null);
   const [message, setMessage] = useState('');
   const [messages, setMessages] = useState([]);
@@ -276,6 +266,43 @@ const ChatScreen = ({ user, onLogout, onSetup2FA }) => {
   const selectedUserRef = useRef(null);
   useEffect(() => { selectedUserRef.current = selectedUser; }, [selectedUser]);
 
+  // AES-GCM key per contact: { [contactId]: Promise<CryptoKey> }. Derived once from our
+  // private key and the contact's public key (fetched from the server).
+  const chatKeysRef = useRef(new Map());
+  const sendChainRef = useRef(Promise.resolve());   // keeps our sends in order
+
+  const getChatKey = (contactId) => {
+    const id = String(contactId);
+    let key = chatKeysRef.current.get(id);
+    if (!key) {
+      key = (async () => {
+        const res = await axios.get(`${API_BASE}/api/users/${id}`, {
+          headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+        });
+        try {
+          return await deriveChatKey(keys.privateKey, res.data.data.publicKey);
+        } catch {
+          throw new Error(`${res.data.data.username} has no encryption key yet. They need to log in once with this version.`);
+        }
+      })();
+      key.catch(() => chatKeysRef.current.delete(id));   // try again next time
+      chatKeysRef.current.set(id, key);
+    }
+    return key;
+  };
+
+  // Decrypt one message. Never throws: unreadable messages get a placeholder, which
+  // image/voice bubbles also detect (it isn't a data: URL).
+  const openMessage = async ({ ciphertext, iv, senderId, receiverId, type }) => {
+    if (isLegacyCiphertext(ciphertext)) return '(sent with the old demo encryption, can no longer be read)';
+    const contactId = String(senderId) === String(user.id) ? receiverId : senderId;
+    try {
+      return await decryptMessage(await getChatKey(contactId), ciphertext, iv, { senderId, receiverId, type });
+    } catch {
+      return '(could not decrypt this message)';
+    }
+  };
+
   // Notifications: unread message ids per contact id ({ [contactId]: [messageId, ...] }),
   // so a deleted unread message can be taken off the count, and a pop-up for the latest one
   const [unread, setUnread] = useState({});
@@ -299,12 +326,12 @@ const ChatScreen = ({ user, onLogout, onSetup2FA }) => {
 
   useEffect(() => () => clearTimeout(toastTimerRef.current), []);
 
-  const notify = (messageData) => {
+  const notify = (messageData, content) => {
     const from = messageData.senderUsername || 'Someone';
     const type = messageData.type || 'text';
     const text = type === 'image' ? 'Sent a photo'
       : type === 'audio' ? 'Sent a voice message'
-      : decrypt(messageData.encryptedMessage).slice(0, 80);
+      : content.slice(0, 80);
     const senderId = String(messageData.senderId);
     const chatOpen = senderId === String(selectedUserRef.current?.id);
 
@@ -388,19 +415,32 @@ const ChatScreen = ({ user, onLogout, onSetup2FA }) => {
       });
     });
     
+    // Decrypt incoming messages one at a time, so a slow image doesn't let the
+    // text sent after it jump ahead.
+    let incoming = Promise.resolve();
     newSocket.on('newMessage', (messageData) => {
-      notify(messageData);
-      // Messages from other contacts are loaded from history when opened.
-      if (String(messageData.senderId) === String(selectedUserRef.current?.id)) {
-        setMessages(prev => [...prev, {
-          id: messageData.id,
-          sender: messageData.senderId,
-          type: messageData.type || 'text',
-          content: decrypt(messageData.encryptedMessage),
-          timestamp: messageData.timestamp || new Date().toISOString(),
-          own: false
-        }]);
-      }
+      incoming = incoming.then(async () => {
+        const type = messageData.type || 'text';
+        const content = await openMessage({
+          ciphertext: messageData.encryptedMessage,
+          iv: messageData.iv,
+          senderId: messageData.senderId,
+          receiverId: user.id,
+          type
+        });
+        notify(messageData, content);
+        // Messages from other contacts are loaded from history when opened.
+        if (String(messageData.senderId) === String(selectedUserRef.current?.id)) {
+          setMessages(prev => [...prev, {
+            id: messageData.id,
+            sender: messageData.senderId,
+            type,
+            content,
+            timestamp: messageData.timestamp || new Date().toISOString(),
+            own: false
+          }]);
+        }
+      }).catch(err => console.warn('Could not show incoming message:', err));   // keep the chain alive
     });
 
     newSocket.on('error', (msg) => {
@@ -454,28 +494,31 @@ const ChatScreen = ({ user, onLogout, onSetup2FA }) => {
   // Encrypt and send one message (text or image data URL), and show it locally.
   const sendPayload = (type, plaintext) => {
     const clientId = `c-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    // For demo - in a real app this would include proper encryption, signing, etc.
-    const item = {
-      clientId,
-      receiverId: selectedUser.id,
-      type,
-      encryptedMessage: CryptoJS.AES.encrypt(plaintext, DEMO_KEY).toString(),
-      iv: CryptoJS.lib.WordArray.random(16).toString(CryptoJS.enc.Hex),
-      signature: 'simulated-signature',
-      expiryTime: null,
-      sentAt: new Date().toISOString()   // client-side only (shown while pending)
-    };
-    // Keep it in the outbox until the server confirms (messageSent). If we're offline
-    // it is sent when the connection is back and we're logged in again.
-    outboxRef.current = [...outboxRef.current, item];
-    if (authedRef.current) socket.emit('sendMessage', item);
+    const receiverId = selectedUser.id;
+    const sentAt = new Date().toISOString();   // client-side only (shown while pending)
+
+    // Encrypt (AES-256-GCM with the key we share with this contact), then queue.
+    // The outbox only ever holds ciphertext: it is re-sent as-is after a reconnect.
+    sendChainRef.current = sendChainRef.current.then(async () => {
+      const { ciphertext, iv } = await encryptMessage(
+        await getChatKey(receiverId), plaintext, { senderId: user.id, receiverId, type }
+      );
+      const item = { clientId, receiverId, type, encryptedMessage: ciphertext, iv, expiryTime: null, sentAt };
+      // Keep it in the outbox until the server confirms (messageSent). If we're offline
+      // it is sent when the connection is back and we're logged in again.
+      outboxRef.current = [...outboxRef.current, item];
+      if (authedRef.current) socket.emit('sendMessage', item);
+    }).catch(err => {
+      setSendError(err.message);
+      setMessages(prev => prev.map(m => (m.id === clientId ? { ...m, status: 'failed' } : m)));
+    });
 
     setMessages(prev => [...prev, {
       id: clientId,
       sender: user.id,
       type,
       content: plaintext,
-      timestamp: new Date().toISOString(),
+      timestamp: sentAt,
       own: true,
       status: 'sending'
     }]);
@@ -626,6 +669,8 @@ const ChatScreen = ({ user, onLogout, onSetup2FA }) => {
     // Opening the chat marks its messages as read
     setUnread(prev => { const next = { ...prev }; delete next[String(contact.id)]; return next; });
     setToast(t => (t && t.senderId === String(contact.id) ? null : t));
+    // Re-fetch their public key on open, in case they logged in on a new browser (new key)
+    chatKeysRef.current.delete(String(contact.id));
     await loadHistory(contact);
   };
 
@@ -634,33 +679,43 @@ const ChatScreen = ({ user, onLogout, onSetup2FA }) => {
   const loadHistory = async (contact) => {
     // Our own messages to this contact that the server hasn't confirmed yet (e.g. sent
     // while the connection was down). History doesn't have them, so show them after it.
-    const pending = () => outboxRef.current
+    const pending = () => Promise.all(outboxRef.current
       .filter(item => String(item.receiverId) === String(contact.id))
-      .map(item => ({
+      .map(async item => ({
         id: item.clientId,
         sender: user.id,
         type: item.type,
-        content: decrypt(item.encryptedMessage),
+        content: await openMessage({
+          ciphertext: item.encryptedMessage, iv: item.iv,
+          senderId: user.id, receiverId: item.receiverId, type: item.type
+        }),
         timestamp: item.sentAt,
         own: true,
         status: 'sending'
-      }));
+      })));
     try {
       const res = await axios.get(`${API_BASE}/api/chats/${contact.id}`, {
         headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
       });
       if (selectedUserRef.current?.id !== contact.id) return; // switched away meanwhile
-      setMessages([...res.data.messages.map(m => ({
-        id: m._id,
-        sender: m.sender,
-        type: m.type || 'text',
-        content: decrypt(m.content),
-        timestamp: m.createdAt,
-        own: String(m.sender) === String(user.id)
-      })), ...pending()]);
+      const history = await Promise.all(res.data.messages.map(async m => {
+        const type = m.type || 'text';
+        return {
+          id: m._id,
+          sender: m.sender,
+          type,
+          content: await openMessage({ ciphertext: m.content, iv: m.iv, senderId: m.sender, receiverId: m.receiver, type }),
+          timestamp: m.createdAt,
+          own: String(m.sender) === String(user.id)
+        };
+      }));
+      const queued = await pending();
+      if (selectedUserRef.current?.id !== contact.id) return;
+      setMessages([...history, ...queued]);
     } catch (err) {
       console.warn('Failed to load chat history:', err);
-      if (selectedUserRef.current?.id === contact.id) setMessages(pending());
+      const queued = await pending();
+      if (selectedUserRef.current?.id === contact.id) setMessages(queued);
     }
   };
   loadHistoryRef.current = loadHistory;

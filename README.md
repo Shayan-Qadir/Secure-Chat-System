@@ -1,14 +1,13 @@
 # Secure Chat System
 
-A secure messaging application that uses Diffie-Hellman key exchange, AES-GCM encryption, ECDSA signatures for authentication, and implements forward secrecy.
+A secure messaging application with end-to-end encryption (ECDH P-256 key agreement and AES-256-GCM), done in the browser with the Web Crypto API.
 
 ## Features
 
-- End-to-end encryption using AES-GCM
-- Secure key exchange using Diffie-Hellman/ECDH
-- Message authentication with ECDSA digital signatures
+- End-to-end encryption: ECDH (P-256) → HKDF-SHA256 → AES-256-GCM per contact, fresh IV per message
+- Private keys are created in the browser and never leave it (non-extractable, stored in IndexedDB)
+- Tamper detection: the GCM tag authenticates each message and binds it to its sender, receiver and type
 - Two-factor authentication (2FA) support
-- Forward secrecy with periodic key rotation
 - Self-destructing messages
 - Encrypted image messages (resized in the browser, with download)
 - Encrypted voice messages (record, play back with waveform)
@@ -226,11 +225,21 @@ If the page does not load, allow Node.js through the computer's firewall for pri
 
 ## Security Considerations
 
-- The application uses ECDH for key exchange and AES-GCM for authenticated encryption
-- Key rotation happens automatically every 24 hours to maintain forward secrecy
-- Message expiration functionality allows for ephemeral messages
-- Two-factor authentication adds an extra layer of security
-- All WebSocket connections are authenticated and encrypted
+How messages are encrypted (web app, `frontend/demo-web/src/e2ee.js`):
+
+1. Each account gets an ECDH P-256 key pair **per browser**. The private key is a non-extractable `CryptoKey` in IndexedDB; only the public key (SPKI) is sent to the server, which checks it is a real P-256 key.
+2. For each contact: `ECDH(my private key, their public key)` → HKDF-SHA256 → AES-256-GCM key. The server never sees it.
+3. Each message (text, image or voice note) is encrypted with AES-256-GCM, a fresh random 12-byte IV, and `sender|receiver|type` as additional data. The server stores only ciphertext and IV.
+
+Limits to be aware of:
+
+- **No forward secrecy.** Keys are static (no ratchet or rotation): if a private key is stolen, all past messages with that key can be read.
+- **One active browser per account.** Opening the app on a new browser creates a new key pair and publishes its public key. Whichever browser last loaded the app owns the published key: messages encrypted for another browser's key can't be read there, and two browsers in use at once keep taking the key back from each other.
+- **The server is trusted to hand out the right public keys.** There is no key fingerprint check, so a malicious server could swap a key (man-in-the-middle). Anyone with a stolen JWT could also publish a new key for that account.
+- **No separate signatures.** GCM authenticates messages between the two parties, but doesn't prove to a third party who sent them.
+- Messages from before this change (old shared-key demo encryption) are shown as unreadable.
+
+Other protections: bcrypt password hashes, JWT auth on REST and WebSocket, TOTP 2FA, HTTPS between browser and web server, rate limiting, size limits, and expiring messages.
 
 ## Development Notes
 

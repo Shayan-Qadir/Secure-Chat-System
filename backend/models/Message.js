@@ -24,9 +24,10 @@ const MessageSchema = new mongoose.Schema({
     type: String,
     required: true
   },
+  // Unused by the web demo: AES-GCM's tag already authenticates each message.
+  // Kept so older messages and other clients still fit the schema.
   signature: {
-    type: String,
-    required: true
+    type: String
   },
   expiresAt: {
     type: Date,

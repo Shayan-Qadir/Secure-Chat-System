@@ -5,7 +5,8 @@ const {
   login, 
   getMe,
   setup2FA,
-  verify2FA
+  verify2FA,
+  updatePublicKey
 } = require('../controllers/authController');
 const { protect } = require('../middleware/auth');
 
@@ -17,5 +18,6 @@ router.post('/login', login);
 router.get('/me', protect, getMe);
 router.post('/setup-2fa', protect, setup2FA);
 router.post('/verify-2fa', protect, verify2FA);
+router.put('/public-key', protect, updatePublicKey);
 
 module.exports = router;
